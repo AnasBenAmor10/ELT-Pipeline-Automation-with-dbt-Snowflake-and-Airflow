@@ -36,51 +36,45 @@ The goal of this project is to create a modern, efficient, and reusable ELT pipe
 ---
 
 
-## **Directory Structure**  
+## **Directory Structure**
 
 ```plaintext
-.
-dags/
-├── dbt/
-│   ├── ETL_Pipeline/
-│   │   ├── analyses/
-│   │   ├── dbt_packages/
-│   │   ├── logs/
-│   │   ├── macros/
-│   │   ├── models/
-│   │   ├── seeds/
-│   │   ├── snapshots/
-│   │   ├── target/
-│   │   ├── tests/
-│   │   ├── .gitignore
-│   │   ├── dbt_project.yml
-│   │   ├── package-lock.json
-│   │   ├── packages.yml
-│   │   └── README.md
-├──dbt_dag.py
-Dockerfile
-
-
+dbt-dag/
+├── Dockerfile                  # Astro Runtime + dbt-snowflake in its own venv
+├── requirements.txt            # astronomer-cosmos, snowflake provider
+├── dags/
+│   ├── dbt_dag.py              # Cosmos DbtDag (daily)
+│   └── dbt/ELT_Pipeline/
+│       ├── dbt_project.yml
+│       ├── packages.yml        # dbt_utils
+│       ├── macros/             # discounted_amount()
+│       ├── models/
+│       │   ├── staging/        # views over TPCH sources
+│       │   ├── intermediate/   # int_order_items, int_order_items_summary (views)
+│       │   └── marts/          # fct_orders (table)
+│       └── tests/              # singular tests
+└── tests/dags/                 # DAG integrity tests (pytest)
 ```
 
 ---
 
-## **Setup and Installation**  
+## **Setup and Installation**
 
-### **1. Snowflake Environment Setup**  
+### **1. Snowflake Environment Setup**
 
 Use the SQL script below to configure the Snowflake warehouse, database, role, and schema:
 
 ```sql
 use role accountadmin;
 
-create warehouse dbt_wh with warehouse_size='x-small';
+create warehouse if not exists dbt_wh with warehouse_size='x-small';
 create database if not exists dbt_db;
 create role if not exists dbt_role;
 
 grant role dbt_role to user <your_user>;
 grant usage on warehouse dbt_wh to role dbt_role;
 grant all on database dbt_db to role dbt_role;
+grant imported privileges on database snowflake_sample_data to role dbt_role;
 
 use role dbt_role;
 
@@ -89,19 +83,24 @@ create schema if not exists dbt_db.dbt_schema;
 
 ---
 
-### **2. Configure dbt**  
+### **2. Configure dbt**
 
-Set up your `dbt_profile.yaml` to point to your Snowflake environment:
+When run through Airflow, Cosmos generates the dbt profile from the Airflow
+connection `snowflake_conn` (see below), so no `profiles.yml` is needed.
+Layer materializations live in `dbt_project.yml`:
 
 ```yaml
 models:
-  snowflake_workshop:
+  elt_pipeline:
     staging:
-      materialized: view
-      snowflake_warehouse: dbt_wh
+      +materialized: view
+      +snowflake_warehouse: dbt_wh
+    intermediate:
+      +materialized: view
+      +snowflake_warehouse: dbt_wh
     marts:
-      materialized: table
-      snowflake_warehouse: dbt_wh
+      +materialized: table
+      +snowflake_warehouse: dbt_wh
 ```
 
 ---
@@ -171,12 +170,13 @@ Aggregate data to build analytics-ready tables:
 -- fct_orders.sql
 select
     orders.*,
-    order_item_summary.gross_item_sales_amount
+    order_item_summary.gross_item_sales_amount,
+    order_item_summary.item_discount_amount
 from
-    {{ ref('int_order_items_summary') }} as order_item_summary
-join
     {{ ref('stg_tpch_orders') }} as orders
-    on orders.order_key = order_item_summary.order_key
+join
+    {{ ref('int_order_items_summary') }} as order_item_summary
+        on orders.order_key = order_item_summary.order_key
 ```
 
 ---
@@ -187,46 +187,48 @@ join
 Add dbt installation to the Airflow Docker image:  
 
 ```dockerfile
-RUN python -m venv dbt_venv && source dbt_venv/bin/activate && \
-    pip install --no-cache-dir dbt-snowflake && deactivate
+RUN python -m venv dbt_venv && \
+    dbt_venv/bin/pip install --no-cache-dir "dbt-snowflake>=1.8,<1.10"
 ```
 
 #### **Add Airflow DAG**  
 
 ```python
-from cosmos import DbtDag
-
-dbt_dag = DbtDag(
+dbt_snowflake_dag = DbtDag(
+    dag_id="dbt_dag",
     project_config=ProjectConfig("/usr/local/airflow/dags/dbt/ELT_Pipeline"),
-    schedule_interval="@daily",
+    profile_config=profile_config,
+    execution_config=ExecutionConfig(dbt_executable_path=DBT_EXECUTABLE_PATH),
+    operator_args={"install_deps": True},
+    schedule="@daily",
     start_date=datetime(2023, 9, 10),
     catchup=False,
-    dag_id="dbt_dag",
+    max_active_runs=1,
+    default_args={"retries": 2, "retry_delay": timedelta(minutes=5)},
+    tags=["dbt", "snowflake", "tpch"],
 )
 ```
+
+See the full file in [`dbt-dag/dags/dbt_dag.py`](dbt-dag/dags/dbt_dag.py).
+
 ### Initialize Astronomer Dev Environment
 Astronomer Cosmos makes it easy to integrate dbt with Airflow. Follow these steps to set up and launch the project:
 
 1. **Install Astronomer CLI**  
    Follow [this guide](https://www.astronomer.io/docs/astro/cli/install-cli) to install the Astronomer CLI.
 
-2. **Initialize the Dev Environment**  
-   Run the following command to initialize the Astronomer development environment:
+2. **Start the Astronomer Development Environment**  
+   The Astro project is already initialized in `dbt-dag/` (no need for `astro dev init`):
    ```bash
-   astro dev init
-   ```
-
-3. **Start the Astronomer Development Environment**  
-   Launch the environment:
-   ```bash
+   cd dbt-dag
    astro dev start
    ```
 
-4. **Access the Airflow UI**  
+3. **Access the Airflow UI**  
    Once the environment starts, the Airflow UI will be available at `http://localhost:8080`.
 
 ### **2. Configure Snowflake Connection**
-1. Add your Snowflake connection details to the Airflow UI:
+1. In the Airflow UI (Admin → Connections) create a connection with id `snowflake_conn`, type `Snowflake`, your login/password, and these extras:
    ```json
    {
      "account": "<account_locator>-<account_name>",
@@ -237,7 +239,7 @@ Astronomer Cosmos makes it easy to integrate dbt with Airflow. Follow these step
    }
    ```
 
-2. Define your `dbt_profile.yml` to connect dbt with Snowflake.
+2. Never commit credentials: keep them in the Airflow connection, `.env` or `airflow_settings.yaml` (all git-ignored).
 
 ---
 

@@ -1,2 +1,8 @@
+dbt_venv/
 dbt-venv/
 logs/
+target/
+dbt_packages/
+.env
+.DS_Store
+__pycache__/

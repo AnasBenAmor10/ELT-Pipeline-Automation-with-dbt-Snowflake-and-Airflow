@@ -8,13 +8,14 @@ sources:
       - name: orders
         columns:
           - name: o_orderkey
-            tests:
+            data_tests:
               - unique
               - not_null
       - name: lineitem
-        columns:  
+        columns:
           - name: l_orderkey
-            tests:
+            data_tests:
+              - not_null
               - relationships:
-                  to: source('tpch', 'orders') 
+                  to: source('tpch', 'orders')
                   field: o_orderkey
