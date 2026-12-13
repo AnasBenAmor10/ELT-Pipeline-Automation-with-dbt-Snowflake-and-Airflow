@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: fct_orders
+    description: One row per order, enriched with gross item sales and discount amounts.
+    columns:
+      - name: order_key
+        description: Primary key of the order.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              to: ref('stg_tpch_orders')
+              field: order_key
+              config:
+                severity: warn
+      - name: status_code
+        description: Order status (F = fulfilled, O = open, P = partial).
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['P', 'O', 'F']
+      - name: gross_item_sales_amount
+        data_tests:
+          - not_null
+      - name: item_discount_amount
+        description: Total discount (stored as a negative amount).
