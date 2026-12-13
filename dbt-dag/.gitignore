@@ -9,3 +9,8 @@ airflow-webserver.pid
 webserver_config.py
 airflow.cfg
 airflow.db
+
+# dbt artifacts
+dags/dbt/**/target/
+dags/dbt/**/dbt_packages/
+dags/dbt/**/logs/
